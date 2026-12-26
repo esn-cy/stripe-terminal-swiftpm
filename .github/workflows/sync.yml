@@ -1,0 +1,58 @@
+name: Sync Upstream Stripe Terminal Release
+
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Specific upstream tag to sync (leave empty for latest)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve target upstream version
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="$(python3 scripts/sync_upstream.py --version "${{ inputs.version }}" --print-version-only)"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if git rev-parse "refs/tags/${VERSION}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Tag ${VERSION} already exists; skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update Package.swift and README.md
+        if: steps.resolve.outputs.exists == 'false'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/sync_upstream.py --version "${{ steps.resolve.outputs.version }}"
+
+      - name: Commit, tag, and push
+        if: steps.resolve.outputs.exists == 'false'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          VERSION="${{ steps.resolve.outputs.version }}"
+          git add Package.swift README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync Stripe Terminal to ${VERSION}"
+            git push origin HEAD:master
+          fi
+          git tag "${VERSION}"
+          git push origin "refs/tags/${VERSION}"
